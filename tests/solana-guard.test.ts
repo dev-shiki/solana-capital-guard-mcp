@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { inspectSolanaMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../src/token-guard";
+import {
+  assertSafeHttpsRpcUrl,
+  inspectSolanaMint,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "../src/token-guard";
 import { evaluateCapitalTrade, MULTIHOPPER_CORE_PROGRAM_ID } from "../src/capital-policy";
 import {
   buildOrderedBroadcastPlan,
@@ -96,6 +101,18 @@ describe("1. Solana SPL & Token-2022 Mint Rug Inspector", () => {
     expect(report.verdict).toBe("SAFE");
     expect(report.riskScore).toBe(0);
     expect(report.flags).toHaveLength(0);
+  });
+
+  test("blocks SSRF to plaintext HTTP, loopback, RFC1918, and cloud metadata IPs and rejects non-Base58 mints", async () => {
+    expect(() => assertSafeHttpsRpcUrl("http://api.mainnet-beta.solana.com")).toThrow("HTTPS");
+    expect(() => assertSafeHttpsRpcUrl("https://127.0.0.1:8899")).toThrow("forbidden");
+    expect(() => assertSafeHttpsRpcUrl("https://169.254.169.254/latest/meta-data")).toThrow("forbidden");
+    expect(() => assertSafeHttpsRpcUrl("https://172.20.0.5/rpc")).toThrow("forbidden");
+    expect(() => assertSafeHttpsRpcUrl("https://localhost:8899")).toThrow("forbidden");
+
+    const badMint = await inspectSolanaMint("not-a-valid-base58-mint-0OIl!");
+    expect(badMint.verdict).toBe("UNKNOWN");
+    expect(badMint.flags).toContain("MALFORMED_MINT_ADDRESS");
   });
 });
 

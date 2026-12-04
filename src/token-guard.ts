@@ -1,7 +1,8 @@
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
-// Canonical Solana base assets and regulated Tier-1 stablecoins whose issuer authorities are expected
+const BASE58_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
 export const CANONICAL_REGULATED_MINTS: Record<string, string> = {
   So11111111111111111111111111111111111111112: "Wrapped SOL",
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "Circle USDC",
@@ -11,6 +12,34 @@ export const CANONICAL_REGULATED_MINTS: Record<string, string> = {
 };
 
 export type RpcFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+export function assertSafeHttpsRpcUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error("Invalid RPC URL format.");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error("RPC URL must use HTTPS.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("127.") ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
+    host.startsWith("169.254.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    host === "[::1]" ||
+    host === "0.0.0.0"
+  ) {
+    throw new Error("Private, loopback, or link-local RPC hosts are forbidden.");
+  }
+  return parsed.toString();
+}
 
 export interface MintRiskReport {
   mint: string;
@@ -51,7 +80,23 @@ export async function inspectSolanaMint(
   fetchFn: RpcFetch = fetch
 ): Promise<MintRiskReport> {
   const cleanMint = mintAddress.trim();
-  const res = await fetchFn(rpcUrl, {
+  if (!BASE58_MINT_RE.test(cleanMint)) {
+    return {
+      mint: cleanMint,
+      programId: "invalid",
+      verdict: "UNKNOWN",
+      riskScore: 80,
+      flags: ["MALFORMED_MINT_ADDRESS"],
+      reasons: ["Mint address is not a valid 32-44 character Base58 Solana public key."],
+      decimals: null,
+      mintAuthority: null,
+      freezeAuthority: null,
+    };
+  }
+
+  const safeRpcUrl = assertSafeHttpsRpcUrl(rpcUrl);
+
+  const res = await fetchFn(safeRpcUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

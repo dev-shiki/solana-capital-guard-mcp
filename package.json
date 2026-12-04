@@ -6,6 +6,11 @@
   "private": true,
   "scripts": {
     "test": "bun test",
+    "typecheck": "tsc --noEmit",
     "mcp": "bun run src/mcp.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.7.0"
   }
 }
