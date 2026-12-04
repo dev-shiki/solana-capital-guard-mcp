@@ -1,6 +1,15 @@
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
+// Canonical Solana base assets and regulated Tier-1 stablecoins whose issuer authorities are expected
+export const CANONICAL_REGULATED_MINTS: Record<string, string> = {
+  So11111111111111111111111111111111111111112: "Wrapped SOL",
+  EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: "Circle USDC",
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: "Tether USDT",
+  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH": "Global Dollar USDG",
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PayPal PYUSD",
+};
+
 export type RpcFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface MintRiskReport {
@@ -89,14 +98,15 @@ export async function inspectSolanaMint(
   let score = 0;
   const flags: string[] = [];
   const reasons: string[] = [];
+  const canonicalLabel = CANONICAL_REGULATED_MINTS[cleanMint];
 
-  if (info.freezeAuthority) {
+  if (info.freezeAuthority && !canonicalLabel) {
     score += 40;
     flags.push("ACTIVE_FREEZE_AUTHORITY");
     reasons.push(`Freeze authority active (${info.freezeAuthority}); issuer can freeze agent ATA.`);
   }
 
-  if (info.mintAuthority) {
+  if (info.mintAuthority && !canonicalLabel) {
     score += 25;
     flags.push("ACTIVE_MINT_AUTHORITY");
     reasons.push(`Mint authority active (${info.mintAuthority}); uncapped supply dilution risk.`);
