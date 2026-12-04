@@ -1,12 +1,17 @@
 import { createInterface } from "node:readline";
 import { evaluateCapitalTrade } from "./capital-policy";
+import {
+  buildOrderedBroadcastPlan,
+  planGuardedMultiHopperTransfer,
+  type PreparedTxsBundle,
+} from "./multihopper";
 import { inspectSolanaMint } from "./token-guard";
 
 const TOOLS = [
   {
     name: "inspect_solana_mint",
     description:
-      "Inspect an SPL Token or Token-2022 mint on Solana for PermanentDelegate, NonTransferable, excessive transfer fees, TransferHook CPI, and freeze/mint authorities before autonomous agent execution.",
+      "Inspect an SPL Token or Token-2022 mint on Solana for PermanentDelegate, NonTransferable, excessive transfer fees, TransferHook CPI, and freeze/mint authorities.",
     inputSchema: {
       type: "object",
       required: ["mint"],
@@ -19,7 +24,7 @@ const TOOLS = [
   {
     name: "evaluate_capital_trade",
     description:
-      "Enforce deterministic vault position sizing, slippage bps, price impact, hop count, and audited Solana router allowlists prior to signing a swap.",
+      "Enforce floor-rounded vault position sizing, slippage bps, price impact, hop count, and audited Solana router allowlists prior to signing a transaction.",
     inputSchema: {
       type: "object",
       required: [
@@ -40,6 +45,51 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "plan_multihopper_transfer",
+    description:
+      "Screen token mint extensions, reject self/circular routes, enforce vault NAV limits, and quote a non-custodial MultiHopper transfer (devnet mh_test_ or mainnet mh_live_).",
+    inputSchema: {
+      type: "object",
+      required: [
+        "apiKey",
+        "tokenMint",
+        "tokenSymbol",
+        "tokenDecimals",
+        "amountRaw",
+        "amountTokens",
+        "sourceOwner",
+        "recipientWallet",
+        "vaultNavUsdc",
+      ],
+      properties: {
+        apiKey: { type: "string" },
+        tokenMint: { type: "string" },
+        tokenSymbol: { type: "string" },
+        tokenDecimals: { type: "number" },
+        amountRaw: { type: "string" },
+        amountTokens: { type: "string" },
+        sourceOwner: { type: "string" },
+        recipientWallet: { type: "string" },
+        vaultNavUsdc: { type: "number" },
+        hops: { type: "number" },
+        arrivalSeconds: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "build_multihopper_broadcast_plan",
+    description:
+      "Validate lastValidBlockHeight and generate the strict 2-phase client signing sequence (keeperFundingTx checkpoint first, then route/orchestrator/session txs) without exposing private keys.",
+    inputSchema: {
+      type: "object",
+      required: ["preparedTxsJson", "currentBlockHeight"],
+      properties: {
+        preparedTxsJson: { type: "string" },
+        currentBlockHeight: { type: "number" },
+      },
+    },
+  },
 ];
 
 export async function handleSolanaMcpLine(rawLine: string): Promise<string | null> {
@@ -57,7 +107,7 @@ export async function handleSolanaMcpLine(rawLine: string): Promise<string | nul
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "solana-capital-guard-mcp", version: "0.1.0" },
+        serverInfo: { name: "solana-capital-guard-mcp", version: "0.2.0" },
       },
     });
   }
@@ -68,33 +118,58 @@ export async function handleSolanaMcpLine(rawLine: string): Promise<string | nul
   if (req.method === "tools/call") {
     const name = String(req.params?.name ?? "");
     const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
-    let out: unknown;
-    if (name === "inspect_solana_mint") {
-      out = await inspectSolanaMint(
-        String(args.mint ?? ""),
-        args.rpcUrl ? String(args.rpcUrl) : undefined
-      );
-    } else if (name === "evaluate_capital_trade") {
-      out = evaluateCapitalTrade({
-        vaultNavUsdc: Number(args.vaultNavUsdc ?? 0),
-        tradeAmountUsdc: Number(args.tradeAmountUsdc ?? 0),
-        slippageBps: Number(args.slippageBps ?? 0),
-        priceImpactPct: Number(args.priceImpactPct ?? 0),
-        routeHops: Number(args.routeHops ?? 0),
-        programIds: Array.isArray(args.programIds) ? args.programIds.map(String) : [],
-      });
-    } else {
+    try {
+      let out: unknown;
+      if (name === "inspect_solana_mint") {
+        out = await inspectSolanaMint(
+          String(args.mint ?? ""),
+          args.rpcUrl ? String(args.rpcUrl) : undefined
+        );
+      } else if (name === "evaluate_capital_trade") {
+        out = evaluateCapitalTrade({
+          vaultNavUsdc: Number(args.vaultNavUsdc ?? 0),
+          tradeAmountUsdc: Number(args.tradeAmountUsdc ?? 0),
+          slippageBps: Number(args.slippageBps ?? 0),
+          priceImpactPct: Number(args.priceImpactPct ?? 0),
+          routeHops: Number(args.routeHops ?? 0),
+          programIds: Array.isArray(args.programIds) ? args.programIds.map(String) : [],
+        });
+      } else if (name === "plan_multihopper_transfer") {
+        out = await planGuardedMultiHopperTransfer({
+          apiKey: String(args.apiKey ?? ""),
+          tokenMint: String(args.tokenMint ?? ""),
+          tokenSymbol: String(args.tokenSymbol ?? "SOL"),
+          tokenDecimals: Number(args.tokenDecimals ?? 9),
+          amountRaw: String(args.amountRaw ?? "0"),
+          amountTokens: String(args.amountTokens ?? "0"),
+          sourceOwner: String(args.sourceOwner ?? ""),
+          recipientWallet: String(args.recipientWallet ?? ""),
+          vaultNavUsdc: Number(args.vaultNavUsdc ?? 0),
+          hops: args.hops ? Number(args.hops) : undefined,
+          arrivalSeconds: args.arrivalSeconds ? Number(args.arrivalSeconds) : undefined,
+        });
+      } else if (name === "build_multihopper_broadcast_plan") {
+        const parsed = JSON.parse(String(args.preparedTxsJson ?? "{}")) as PreparedTxsBundle;
+        out = buildOrderedBroadcastPlan(parsed, Number(args.currentBlockHeight ?? 0));
+      } else {
+        return JSON.stringify({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code: -32601, message: `Unknown tool: ${name}` },
+        });
+      }
       return JSON.stringify({
         jsonrpc: "2.0",
         id: req.id,
-        error: { code: -32601, message: `Unknown tool: ${name}` },
+        result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] },
+      });
+    } catch (err) {
+      return JSON.stringify({
+        jsonrpc: "2.0",
+        id: req.id,
+        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
       });
     }
-    return JSON.stringify({
-      jsonrpc: "2.0",
-      id: req.id,
-      result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] },
-    });
   }
   return JSON.stringify({
     jsonrpc: "2.0",
