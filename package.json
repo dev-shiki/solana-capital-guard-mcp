@@ -1,0 +1,11 @@
+{
+  "name": "solana-capital-guard-mcp",
+  "version": "0.1.0",
+  "description": "Deterministic SPL Token-2022 Rug Extension & Pre-Trade Capital Policy MCP for Autonomous Solana Agents",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "bun test",
+    "mcp": "bun run src/mcp.ts"
+  }
+}

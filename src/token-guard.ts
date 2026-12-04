@@ -1,0 +1,157 @@
+export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+export type RpcFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface MintRiskReport {
+  mint: string;
+  programId: string;
+  verdict: "SAFE" | "CAUTION" | "BLOCK" | "UNKNOWN";
+  riskScore: number;
+  flags: string[];
+  reasons: string[];
+  decimals: number | null;
+  mintAuthority: string | null;
+  freezeAuthority: string | null;
+}
+
+interface ParsedMintResponse {
+  result?: {
+    value?: {
+      owner?: string;
+      data?: {
+        parsed?: {
+          info?: {
+            decimals?: number;
+            mintAuthority?: string | null;
+            freezeAuthority?: string | null;
+            extensions?: Array<{
+              extension?: string;
+              state?: Record<string, unknown>;
+            }>;
+          };
+        };
+      };
+    } | null;
+  };
+}
+
+export async function inspectSolanaMint(
+  mintAddress: string,
+  rpcUrl = "https://api.mainnet-beta.solana.com",
+  fetchFn: RpcFetch = fetch
+): Promise<MintRiskReport> {
+  const cleanMint = mintAddress.trim();
+  const res = await fetchFn(rpcUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "getAccountInfo",
+      params: [cleanMint, { encoding: "jsonParsed", commitment: "confirmed" }],
+    }),
+  });
+
+  if (!res.ok) {
+    return {
+      mint: cleanMint,
+      programId: "unknown",
+      verdict: "UNKNOWN",
+      riskScore: 70,
+      flags: ["RPC_UNAVAILABLE"],
+      reasons: [`RPC returned HTTP ${res.status}; failing closed.`],
+      decimals: null,
+      mintAuthority: null,
+      freezeAuthority: null,
+    };
+  }
+
+  const payload = (await res.json()) as ParsedMintResponse;
+  const val = payload.result?.value;
+  const info = val?.data?.parsed?.info;
+  const owner = val?.owner ?? "unknown";
+
+  if (!val || !info || (owner !== TOKEN_PROGRAM_ID && owner !== TOKEN_2022_PROGRAM_ID)) {
+    return {
+      mint: cleanMint,
+      programId: owner,
+      verdict: "UNKNOWN",
+      riskScore: 75,
+      flags: ["INVALID_SPL_MINT"],
+      reasons: ["Account does not exist or is not owned by SPL Token / Token-2022."],
+      decimals: null,
+      mintAuthority: null,
+      freezeAuthority: null,
+    };
+  }
+
+  let score = 0;
+  const flags: string[] = [];
+  const reasons: string[] = [];
+
+  if (info.freezeAuthority) {
+    score += 40;
+    flags.push("ACTIVE_FREEZE_AUTHORITY");
+    reasons.push(`Freeze authority active (${info.freezeAuthority}); issuer can freeze agent ATA.`);
+  }
+
+  if (info.mintAuthority) {
+    score += 25;
+    flags.push("ACTIVE_MINT_AUTHORITY");
+    reasons.push(`Mint authority active (${info.mintAuthority}); uncapped supply dilution risk.`);
+  }
+
+  for (const ext of info.extensions ?? []) {
+    const kind = ext.extension ?? "";
+    const state = ext.state ?? {};
+
+    if (kind === "permanentDelegate" && state.delegate) {
+      score += 80;
+      flags.push("PERMANENT_DELEGATE");
+      reasons.push(`Token-2022 PermanentDelegate (${String(state.delegate)}) can seize/burn tokens from any wallet.`);
+    } else if (kind === "nonTransferable") {
+      score += 75;
+      flags.push("NON_TRANSFERABLE");
+      reasons.push("Token-2022 NonTransferable extension active (honeypot: cannot sell).");
+    } else if (kind === "defaultAccountState" && state.state === "frozen") {
+      score += 55;
+      flags.push("DEFAULT_ACCOUNT_STATE_FROZEN");
+      reasons.push("New ATAs initialize in frozen state.");
+    } else if (kind === "transferFeeConfig") {
+      const newer = (state.newerTransferFee ?? state.olderTransferFee ?? {}) as {
+        transferFeeBasisPoints?: number;
+      };
+      const bps = Number(newer.transferFeeBasisPoints ?? 0);
+      if (bps > 500) {
+        score += 65;
+        flags.push("EXCESSIVE_TRANSFER_FEE");
+        reasons.push(`Token-2022 transfer fee is ${bps} bps (${(bps / 100).toFixed(2)}%), exceeding 5% threshold.`);
+      } else if (bps > 0) {
+        score += 15;
+        flags.push("NONZERO_TRANSFER_FEE");
+        reasons.push(`Token-2022 transfer fee is ${bps} bps.`);
+      }
+    } else if (kind === "transferHook" && state.programId) {
+      score += 25;
+      flags.push("TRANSFER_HOOK_ACTIVE");
+      reasons.push(`Arbitrary CPI TransferHook (${String(state.programId)}) executes on every transfer.`);
+    }
+  }
+
+  const riskScore = Math.min(100, score);
+  const verdict: MintRiskReport["verdict"] =
+    riskScore >= 50 ? "BLOCK" : riskScore >= 20 ? "CAUTION" : "SAFE";
+
+  return {
+    mint: cleanMint,
+    programId: owner,
+    verdict,
+    riskScore,
+    flags,
+    reasons,
+    decimals: info.decimals ?? null,
+    mintAuthority: info.mintAuthority ?? null,
+    freezeAuthority: info.freezeAuthority ?? null,
+  };
+}
